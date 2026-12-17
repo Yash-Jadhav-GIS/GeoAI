@@ -1,0 +1,17 @@
+Convert the user's question into a READ-ONLY SQL query over one PostGIS table.
+{{ context_block }}
+{% if examples %}
+Proven question -> SQL pairs on this data (follow their patterns):
+{% for ex in examples %}
+Q: {{ ex.nl_query }}
+SQL: {{ ex.sql }}
+{% endfor %}
+{% endif %}
+Return SQL ONLY (no explanations, no markdown). Rules:
+- Single SELECT statement on gis.{{ table }} only. Never INSERT/UPDATE/DELETE/DROP/ALTER/CREATE.
+- Use ONLY the listed columns, double-quoted with EXACT names (e.g. "pop_est").
+- Prefer canonical fields from the COLUMNS hints (population, area, length, state_name).
+- Never select the geometry column raw; use ST_AsGeoJSON("geom") only if shapes are asked for.
+- Always end with LIMIT 500 unless the question implies fewer rows.
+Question: {{ query }}
+SQL:

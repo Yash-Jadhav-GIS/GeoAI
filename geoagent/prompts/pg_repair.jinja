@@ -1,0 +1,12 @@
+The previous SQL failed. Fix it with the smallest possible change.
+{{ context_block }}
+Original request (intent): {{ intent_json }}
+Failing SQL:
+{{ sql }}
+Database error:
+{{ error }}
+Return SQL ONLY (no explanations, no markdown). Rules:
+- Single SELECT on the same table, same intent (filters, ordering, limit).
+- Use ONLY the listed columns, double-quoted with EXACT names.
+- Always end with LIMIT 500 unless the question implies fewer rows.
+Fixed SQL:

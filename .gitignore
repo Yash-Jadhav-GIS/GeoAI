@@ -1,0 +1,25 @@
+# .gitignore for GeoAgent
+# ===============================================
+# Ignore environment variables and sensitive data
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+# Docker
+.dockerinit
+
+# Streamlit
+.streamlit/
+
+# Output files
+data/
+logs/
+*.pdf
+
+# Hugging Face Spaces
+*.hf

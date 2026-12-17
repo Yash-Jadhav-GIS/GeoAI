@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geoagent"
+version = "0.1.0"
+description = "Multi-agent geospatial AI assistant for natural-language queries over vector data"
+readme = "docs/README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "GeoAgent contributors" }]
+dependencies = [
+    "fastapi>=0.100.0",
+    "uvicorn[standard]>=0.27.0",
+    "starlette>=0.27.0",
+    "slowapi>=0.1.9",
+    "langgraph>=1.2.0",
+    "langchain>=0.2.0",
+    "langchain-core>=0.2.0",
+    "geopandas>=0.14.0",
+    "shapely>=2.0.0",
+    "pyproj>=3.0.0",
+    "osmnx>=1.7.0",
+    "networkx>=3.0.0",
+    "google-generativeai>=0.8.0",
+    "groq>=1.7.0",
+    "requests>=2.31.0",
+    "httpx>=0.24.0",
+    "streamlit>=1.30.0",
+    "folium>=0.20.0",
+    "streamlit-folium>=0.27.0",
+    "pydeck>=0.8.0",
+    "pydantic>=2.5.0",
+    "python-dotenv>=1.0.0",
+    "pyyaml>=6.0.0",
+    "jinja2>=3.1.0",
+    "psycopg[binary]>=3.1",
+    "reportlab>=4.0.0",
+    "sqlglot>=25.0.0",
+    "chromadb>=1.0.0",
+    "duckdb>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0", "pytest-asyncio>=0.23.0"]
+
+[project.scripts]
+geoagent = "geoagent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["geoagent*"]
+
+[tool.setuptools.package-data]
+geoagent = ["prompts/*.jinja"]
