@@ -181,6 +181,13 @@ def add_geojson_layer(
                     popup=popup or layer_name,
                 ).add_to(folium_map)
 
+    # Folium renders the layer control where it was added. Keep it after the
+    # overlay declarations so its JavaScript never references an undefined layer.
+    for child in list(folium_map._children.values()):
+        if isinstance(child, folium.LayerControl):
+            folium_map._children.pop(child.get_name(), None)
+            child.add_to(folium_map)
+
     return folium_map
 
 

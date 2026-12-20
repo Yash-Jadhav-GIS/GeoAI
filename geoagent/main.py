@@ -5,10 +5,9 @@ from typing import Dict
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from geoagent.api.errors import install_error_handlers
+from geoagent.api.errors import install_error_handlers, rate_limit_error
 from geoagent.api.rate_limit import limiter
 from geoagent.api.middleware import RequestContextMiddleware
 from geoagent.api.routes import router as api_router
@@ -42,7 +41,7 @@ app = FastAPI(
 
 # Attach rate-limiter state and its 429 handler.
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RateLimitExceeded, rate_limit_error)
 install_error_handlers(app)
 
 # Request context first; CORS is added last so it wraps preflight handling.

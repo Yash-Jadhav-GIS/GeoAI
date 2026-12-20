@@ -9,6 +9,7 @@ The recorder NEVER raises: persistence must not break answering.
 """
 
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -17,6 +18,8 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from geoagent.core import config
 from geoagent.core.context import current
+
+logger = logging.getLogger("geoagent.history")
 
 
 def db_path() -> Path:
@@ -171,6 +174,7 @@ def record_query(
             )
             return cur.lastrowid
     except Exception:
+        logger.exception("Failed to record query history")
         return None
 
 
@@ -226,6 +230,7 @@ def get_query_row(row_id: int, session_id: str) -> Optional[Dict[str, Any]]:
         data["raw_query_redacted"] = "<redacted>"
         return data
     except Exception:
+        logger.exception("Failed to retrieve query history")
         return None
 
 
@@ -331,6 +336,7 @@ def record_action(
             )
             return cur.lastrowid
     except Exception:
+        logger.exception("Failed to record UI action")
         return None
 
 

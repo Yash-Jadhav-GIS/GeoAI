@@ -15,6 +15,7 @@ test('upload, query, and remove a real layer', async ({ page, request }) => {
   await page.getByTestId('confirm-upload').click()
 
   await expect(page.getByTestId('layer-select')).not.toHaveValue('')
+  await expect(page.getByLabel('Layer map')).toBeVisible()
   await page.getByTestId('query-input').fill('show all schools')
   const queryResponse = page.waitForResponse(
     (response) => response.url().includes('/geoagent/v1/layers/') &&
@@ -27,6 +28,7 @@ test('upload, query, and remove a real layer', async ({ page, request }) => {
 
   await expect(page.getByText(/Request ID:/)).toBeVisible({ timeout: 60_000 })
   await expect(page.getByText(/Pune School|No summary returned/)).toBeVisible()
+  await expect(page.getByLabel('Layer map')).toBeVisible()
 
   await page.getByTestId('remove-layer').click()
   await page.getByRole('button', { name: 'Remove layer', exact: true }).click()

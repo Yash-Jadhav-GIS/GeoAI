@@ -28,17 +28,25 @@ def _emit(action: str, target: str = "", status: str = "ok", duration_ms: int = 
         async def wrapper(*args, **kwargs):
             ctx = current()
             ctx.action = action
-            history.record_action(
-                request_id=ctx.request_id,
-                principal_id=ctx.principal_id,
-                session_id=ctx.session_id,
-                ui=ctx.ui,
-                action=action,
-                target=target or None,
-                status=status,
-                duration_ms=duration_ms,
-            )
-            return await func(*args, **kwargs)
+            try:
+                result = await func(*args, **kwargs)
+            except Exception:
+                outcome = "error"
+                raise
+            else:
+                outcome = status
+                return result
+            finally:
+                history.record_action(
+                    request_id=ctx.request_id,
+                    principal_id=ctx.principal_id,
+                    session_id=ctx.session_id,
+                    ui=ctx.ui,
+                    action=action,
+                    target=target or None,
+                    status=outcome,
+                    duration_ms=duration_ms,
+                )
 
         return wrapper
 

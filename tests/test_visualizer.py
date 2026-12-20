@@ -63,6 +63,7 @@ def test_add_geojson_layer_handles_all_geometry_types():
     assert "City Hospital" in html
     assert "NH-44" in html
     assert "Central" in html
+    assert html.index("var geo_json_") < html.index("L.control.layers")
 
 
 def test_add_geojson_layer_empty_is_noop():

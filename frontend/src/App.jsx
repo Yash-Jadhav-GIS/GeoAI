@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
 
 const API = import.meta.env.VITE_API_URL || ''
 const SESSION_ID = new URLSearchParams(window.location.search).get('sid')
@@ -48,6 +50,54 @@ function applyBasemap(html, scheme) {
   if (!html || !scheme) return html
   const url = TILE_URLS[scheme]
   return html.replace(/(L\.tileLayer\(\s*['"])([^'"]+)(['"])/, `$1${url}$3`)
+}
+
+function GeoJsonMap({ geojson, basemap }) {
+  const containerRef = useRef(null)
+  const mapRef = useRef(null)
+  const tileLayerRef = useRef(null)
+  const featureLayerRef = useRef(null)
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return undefined
+
+    const map = L.map(containerRef.current).setView([20, 78], 4)
+    mapRef.current = map
+    return () => {
+      map.remove()
+      mapRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+
+    tileLayerRef.current?.remove()
+    tileLayerRef.current = L.tileLayer(TILE_URLS[basemap], {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map)
+
+    featureLayerRef.current?.remove()
+    featureLayerRef.current = geojson?.features?.length
+      ? L.geoJSON(geojson, {
+        style: { color: '#2f6fed', weight: 2, fillOpacity: 0.2 },
+        pointToLayer: (_feature, latlng) => L.circleMarker(latlng, {
+          radius: 6,
+          color: '#2f6fed',
+          fillOpacity: 0.8,
+        }),
+      }).addTo(map)
+      : null
+
+    const bounds = featureLayerRef.current?.getBounds()
+    if (bounds?.isValid()) map.fitBounds(bounds, { padding: [20, 20], maxZoom: 15 })
+    else map.setView([20, 78], 4)
+    window.requestAnimationFrame(() => map.invalidateSize())
+  }, [geojson, basemap])
+
+  return <div ref={containerRef} className="geojson-map" aria-label="Layer map" />
 }
 
 export default function App() {
@@ -104,6 +154,7 @@ export default function App() {
     onSuccess: (committed) => {
       setUploadReview(null)
       setSelectedLayer(committed.layer_id)
+      setResult(null)
       queryClient.invalidateQueries({ queryKey: ['layers'] })
     },
   })
@@ -156,6 +207,12 @@ export default function App() {
     enabled: Boolean(selectedLayer),
   })
 
+  const layerGeoJsonQuery = useQuery({
+    queryKey: ['layer-geojson', selectedLayer],
+    queryFn: () => apiFetch(`/geoagent/v1/layers/${selectedLayer}/geojson`),
+    enabled: Boolean(selectedLayer),
+  })
+
   function submit(event) {
     event.preventDefault()
     const text = query.trim()
@@ -177,6 +234,10 @@ export default function App() {
   const columns = result?.table?.length
     ? Object.keys(result.table[0]).filter((key) => key !== 'geometry')
     : []
+  const mapGeoJson = result?.matches_geojson?.features?.length
+    ? result.matches_geojson
+    : layerGeoJsonQuery.data?.geojson
+  const hasMap = Boolean(result?.map_html || mapGeoJson)
 
   const mapDoc = useMemo(
     () => applyBasemap(result?.map_html, basemap),
@@ -291,6 +352,15 @@ export default function App() {
           </div>
         </form>
 
+        {selectedLayer && layerGeoJsonQuery.data?.geojson && !result && (
+          <section className="results">
+            <div className="panel map-panel">
+              <h2>Map <span className="basemap-name">· {TILE_LABELS[basemap]}</span></h2>
+              <GeoJsonMap geojson={layerGeoJsonQuery.data.geojson} basemap={basemap} />
+            </div>
+          </section>
+        )}
+
         {(error || prepareMutation.error || commitMutation.error || cancelMutation.error || removeMutation.error) && (
           <div className="error" role="alert">
             {error || prepareMutation.error?.message || commitMutation.error?.message || cancelMutation.error?.message || removeMutation.error?.message}
@@ -306,12 +376,12 @@ export default function App() {
               {result.request_id && <small className="muted">Request ID: {result.request_id}</small>}
             </div>
 
-            {(result.map_html || columns.length > 0) && (
+            {(hasMap || columns.length > 0) && (
               <>
                 <div className="results-toolbar">
                   <div className="segmented" aria-label="Result view">
                     <button type="button" className={view === 'split' ? 'active' : ''} onClick={() => setView('split')}>Split</button>
-                    <button type="button" className={view === 'map' ? 'active' : ''} onClick={() => setView('map')} disabled={!result.map_html}>Map</button>
+                    <button type="button" className={view === 'map' ? 'active' : ''} onClick={() => setView('map')} disabled={!hasMap}>Map</button>
                     <button type="button" className={view === 'table' ? 'active' : ''} onClick={() => setView('table')} disabled={!columns.length}>Table</button>
                   </div>
                   <div className="map-tools">
@@ -327,15 +397,17 @@ export default function App() {
                     {/GET \/geoagent\/v1\/artifact\//.test(result.summary || '') && (
                       <button type="button" className="tool" onClick={downloadArtifact}>Download artifact</button>
                     )}
-                    <button type="button" className="tool" onClick={() => setFullscreen((value) => !value)} disabled={!result.map_html}>{fullscreen ? '✕ Exit' : '⛶ Fullscreen'}</button>
+                    <button type="button" className="tool" onClick={() => setFullscreen((value) => !value)} disabled={!hasMap}>{fullscreen ? '✕ Exit' : '⛶ Fullscreen'}</button>
                   </div>
                 </div>
 
                 <div className={`results-grid ${view}`}>
-                  {result.map_html && view !== 'table' && (
+                  {hasMap && view !== 'table' && (
                     <div className={`panel map-panel ${fullscreen ? 'fullscreen' : ''}`}>
                       <h2>Map <span className="basemap-name">· {TILE_LABELS[basemap]}</span></h2>
-                      <iframe key={basemap} title="Result map" srcDoc={mapDoc} />
+                      {result.map_html
+                        ? <iframe key={basemap} title="Result map" srcDoc={mapDoc} />
+                        : <GeoJsonMap geojson={mapGeoJson} basemap={basemap} />}
                     </div>
                   )}
                   {columns.length > 0 && view !== 'map' && (

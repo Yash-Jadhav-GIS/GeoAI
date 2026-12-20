@@ -12,11 +12,13 @@ test('Streamlit API upload, query, and remove journey', async ({ page, request }
   await expect(page.getByText(/Review upload:/)).toBeVisible({ timeout: 30_000 })
   await page.getByRole('button', { name: 'Confirm upload' }).click()
   await expect(page.getByRole('button', { name: /Remove uploaded layer/ })).toBeVisible({ timeout: 30_000 })
+  await expect(page.frameLocator('iframe').locator('.leaflet-interactive')).toBeVisible()
 
   const queryInput = page.getByPlaceholder(/show hospitals/i)
   await queryInput.fill('top 1 by capacity')
   await page.getByRole('button', { name: 'Send' }).click()
   await expect(page.getByText(/Matching features/)).toBeVisible({ timeout: 60_000 })
+  await expect(page.locator('iframe')).not.toHaveCount(0)
 
   await page.getByRole('button', { name: /Remove uploaded layer/ }).click()
 

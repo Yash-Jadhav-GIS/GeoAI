@@ -191,11 +191,6 @@ st.caption("Ask anything about a place — or upload your own map data.")
 
 
 def _bump_map():
-    """Force the map component to remount (stale key = stale/blank map).
-
-    Defined up here (before every use site): Streamlit executes top to
-    bottom, so helpers called by the uploader section must already exist.
-    """
     st.session_state.map_version = st.session_state.get("map_version", 0) + 1
 
 
@@ -288,6 +283,7 @@ with st.container():
                     "records": [],
                 }
                 st.session_state.staged_upload = None
+                _bump_map()
                 st.success("Upload committed.")
                 st.rerun()
             except ApiError as exc:
@@ -387,6 +383,13 @@ def _render_map(
             props = {k: v for k, v in feat.items() if k not in ("lat", "lon")}
             popup = "<br>".join(f"<b>{k}:</b> {v}" for k, v in props.items()) or feat.get("name", "Feature")
             folium.Marker([flat, flon], popup=popup).add_to(m)
+        layer_control = next(
+            (child for child in m._children.values() if isinstance(child, folium.LayerControl)),
+            None,
+        )
+        if layer_control is not None:
+            m._children.pop(layer_control.get_name(), None)
+            layer_control.add_to(m)
         if bounds:
             minx, miny, maxx, maxy = bounds
             m.fit_bounds([[miny, minx], [maxy, maxx]])
@@ -581,9 +584,14 @@ def _handle_query(user_input: str) -> None:
                     sid,
                 )
                 source = "upload"
+                st.session_state.applied_map = {
+                    "matches_geojson": result.get("matches_geojson"),
+                    "bounds": result.get("bounds") or upload["summary"].get("bounds"),
+                }
+                _bump_map()
             else:
                 result = query_via_api(user_input, sid)
-                source = "place"
+                source = "query"
             answer = result.get("answer") or result.get("summary") or "Analysis complete."
             table = result.get("records") or result.get("table") or []
             st.session_state.messages.append({
@@ -993,8 +1001,7 @@ elif _last and _last.get("source") == "upload":
     _bounds = _applied.get("bounds")
     if _highlight and (_highlight.get("features") or []):
         # Results applied: show ONLY the highlight layer fitted to matches.
-        # Skip the full base overlay — it can be huge (e.g. all states)
-        # and causes st_folium to go blank on remount.
+        # Skip the full base overlay — it can be huge (e.g. all states).
         _overlay = None
         if not _bounds and _upload:
             _bounds = _upload["summary"]["bounds"]
@@ -1032,8 +1039,6 @@ _render_map_kwargs = dict(
     point_features=_points,
     center=_center,
     bounds=_bounds,
-    # Versioned key: a new key per applied state forces the map component
-    # to remount instead of showing a stale (or blank) frame.
     key=f"main_map_{st.session_state.get('map_version', 0)}",
 )
 
@@ -1058,7 +1063,11 @@ if _upload:
             st.rerun()
 else:
     st.markdown("### Map")
-_render_map(**_render_map_kwargs)
+_api_map_html = _last.get("map_html") if _last else None
+if _api_map_html:
+    st.iframe(_api_map_html, height=520)
+else:
+    _render_map(**_render_map_kwargs)
 if _upload and st.session_state.get("show_layer_stats", False):
     with st.expander("📊 Layer stats (overview)", expanded=True):
         _render_layer_stats(_upload)
