@@ -1,10 +1,16 @@
 """GeoAgent - API Routes (FastAPI)"""
 
+import asyncio
 import json
 import re
+import time
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
+from geoagent.api.rate_limit import RATE_LIMIT_QUERY, limiter
+from geoagent.api.response_meta import ResponseMeta
+from geoagent.core import config
+from geoagent.core.context import current
 from geoagent.core.state import initial_graph_state
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from typing import List, Optional, Dict, Any
@@ -30,6 +36,26 @@ class QueryRequest(BaseModel):
         default=None,
         description="Optional session identifier (alphanumeric/hyphens/underscores, max 64 chars)",
     )
+    tiles: str = Field(
+        default="OpenStreetMap",
+        description=(
+            "Basemap tileset: OpenStreetMap, CartoDB.Positron, "
+            "CartoDB.DarkMatter, Esri.WorldStreetMap, Esri.WorldImagery, "
+            "Esri.WorldTopoMap, OpenTopoMap"
+        ),
+    )
+
+    @field_validator("tiles")
+    @classmethod
+    def _validate_tiles(cls, v: str) -> str:
+        allowed = {
+            "OpenStreetMap", "CartoDB.Positron", "CartoDB.DarkMatter",
+            "Esri.WorldStreetMap", "Esri.WorldImagery", "Esri.WorldTopoMap",
+            "OpenTopoMap",
+        }
+        if v not in allowed:
+            raise ValueError(f"tiles must be one of: {', '.join(allowed)}")
+        return v
 
     @field_validator("query")
     @classmethod
@@ -51,8 +77,11 @@ class QueryRequest(BaseModel):
         return v
 
 
-class QueryResponse(BaseModel):
-    """Response model for the /query endpoint."""
+class QueryResponse(ResponseMeta):
+    """Response model for the /query endpoint.
+
+    Current fields stay top-level; metadata fields are additive only.
+    """
     
     map_html: Optional[str] = Field(default=None, description="Folium map HTML")
     summary: Optional[str] = Field(default=None, description="Natural language summary")
@@ -70,7 +99,52 @@ class QueryResponse(BaseModel):
     )
 
 
+def _finish(response: QueryResponse, action: str, started: float) -> QueryResponse:
+    """Attach additive metadata and emit the explicit action event."""
+    from geoagent.services import history
+
+    ctx = current()
+    ctx.action = action
+    response.request_id = ctx.request_id
+    response.cache = "miss"  # Redis is optional and never authoritative
+    history.record_action(
+        request_id=ctx.request_id,
+        principal_id=ctx.principal_id,
+        session_id=ctx.session_id,
+        ui=ctx.ui,
+        action=action,
+        status="error" if response.errors else "ok",
+        duration_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return response
+
+
+async def _with_timeout(awaitable):
+    """Bound async work. Cancellation propagates into awaited LLM/HTTP calls.
+
+    Synchronous/threaded work (DuckDB, geopandas) cannot be interrupted this
+    way; it must be bounded inside that work before claiming a hard deadline.
+    """
+    async with asyncio.timeout(config.query_timeout_s()):
+        return await awaitable
+
+
+def _timeout_response(action: str, started: float) -> QueryResponse:
+    response = QueryResponse(
+        summary="Query timed out. Try a narrower query.",
+        errors=["QUERY_TIMEOUT"],
+        error_code="QUERY_TIMEOUT",
+    )
+    return _finish(response, action, started)
+
+
 @router.post("/query", response_model=QueryResponse)
+@limiter.limit(RATE_LIMIT_QUERY)
+async def query_endpoint(request: Request, payload: QueryRequest) -> QueryResponse:
+    """Rate-limited transport wrapper. Business logic stays in handle_query."""
+    return await handle_query(payload)
+
+
 async def handle_query(request: QueryRequest) -> QueryResponse:
     """
     Handle a geospatial natural language query via the LangGraph pipeline.
@@ -83,13 +157,20 @@ async def handle_query(request: QueryRequest) -> QueryResponse:
     from geoagent.services.commands import is_command, parse_command
     from geoagent.services.history import record_query
 
-    session_id = request.session_id or "default"
+    started = time.perf_counter()
+    # Body field is a deprecated compatibility shim; context is authoritative.
+    session_id = request.session_id or current().session_id or "default"
 
     # --- Slash command lane (no graph needed) ---
     if is_command(request.query):
         from geoagent.services.command_exec import execute_command
 
-        result = await execute_command(parse_command(request.query), session_id)
+        try:
+            result = await _with_timeout(
+                execute_command(parse_command(request.query), session_id)
+            )
+        except TimeoutError:
+            return _timeout_response("slash_command", started)
         response = QueryResponse(
             map_html=result.map_html,
             summary=result.summary,
@@ -114,16 +195,19 @@ async def handle_query(request: QueryRequest) -> QueryResponse:
             eval=(result.raw or {}).get("eval_result"),
             result={"table": result.table, "summary": result.summary},
         )
-        return response
+        return _finish(response, "slash_command", started)
 
     # --- NL query lane: run the full LangGraph pipeline ---
     from geoagent.graph import create_graph
 
     graph = create_graph()
     compiled = graph.compile()
-    result = await compiled.ainvoke(
-        initial_graph_state(request.query, session_id)
-    )
+    try:
+        result = await _with_timeout(
+            compiled.ainvoke(initial_graph_state(request.query, session_id, request.tiles))
+        )
+    except TimeoutError:
+        return _timeout_response("submit_query", started)
 
     errors = result.get("errors") or []
     analysis = result.get("analysis_result") or {}
@@ -158,7 +242,7 @@ async def handle_query(request: QueryRequest) -> QueryResponse:
         errors=errors,
         eval=result.get("eval_result"),
     )
-    return response
+    return _finish(response, "submit_query", started)
 
 
 @router.get("/health")
@@ -253,26 +337,6 @@ async def spatial_query(request: SpatialQueryRequest) -> Dict[str, Any]:
     return result
 
 
-_ARTIFACT_MIME = {".pdf": "application/pdf", ".geojson": "application/geo+json",
-                  ".csv": "text/csv", ".zip": "application/zip"}
-
-
-@router.get("/artifact/{filename}")
-async def get_artifact(filename: str):
-    """Download a file produced by /export or /generate-pdf."""
-    import re as _re
-    from pathlib import Path as _Path
-
-    from fastapi.responses import FileResponse
-
-    from geoagent.services.command_exec import EXPORT_DIR
-
-    if not _re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", filename or ""):
-        raise HTTPException(status_code=400, detail="Bad artifact name.")
-    base = EXPORT_DIR.resolve()
-    path = (base / filename).resolve()
-    if path.parent != base or not path.is_file():
-        raise HTTPException(status_code=404, detail="Artifact not found.")
-    return FileResponse(path=_Path(path), filename=filename,
-                        media_type=_ARTIFACT_MIME.get(path.suffix.lower(),
-                                                      "application/octet-stream"))
+# Artifact download moved to geoagent/api/routes_artifacts.py so ownership
+# is enforced in one place (Phase 0). Path /geoagent/v1/artifact/{filename}
+# is unchanged for existing clients.

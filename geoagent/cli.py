@@ -211,6 +211,30 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_web(args: argparse.Namespace) -> int:
+    """Start the React development server from the source checkout."""
+    frontend = Path(__file__).resolve().parents[1] / "frontend"
+    if not (frontend / "package.json").is_file():
+        print("React frontend not found.")
+        return 1
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    command = [npm, "run", "dev", "--", "--host", args.host, "--port", str(args.port)]
+    return subprocess.call(command, cwd=frontend, env=os.environ.copy())
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    from scripts import backup
+
+    if args.backup_action == "now":
+        print(backup.create_backup())
+    elif args.backup_action == "status":
+        print(json.dumps(backup.status(), indent=2))
+    elif args.backup_action == "restore":
+        destination = Path(args.destination) if args.destination else None
+        print(backup.restore_backup(Path(args.archive), destination))
+    return 0
+
+
 def cmd_version(_args: argparse.Namespace) -> int:
     try:
         version = importlib.metadata.version("geoagent")
@@ -254,6 +278,20 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--api-port", type=int)
     run.add_argument("--ui-port", type=int)
     run.set_defaults(func=cmd_run)
+
+    web = sub.add_parser("web", help="Start the React UI")
+    web.add_argument("--host", default="0.0.0.0")
+    web.add_argument("--port", type=int, default=5173)
+    web.set_defaults(func=cmd_web)
+
+    backup_parser = sub.add_parser("backup", help="Create or restore data snapshots")
+    backup_sub = backup_parser.add_subparsers(dest="backup_action", required=True)
+    backup_sub.add_parser("now", help="Create a snapshot").set_defaults(func=cmd_backup)
+    backup_sub.add_parser("status", help="Show snapshot status").set_defaults(func=cmd_backup)
+    restore = backup_sub.add_parser("restore", help="Restore a snapshot")
+    restore.add_argument("archive")
+    restore.add_argument("--destination")
+    restore.set_defaults(func=cmd_backup)
 
     sub.add_parser("version", help="Print version").set_defaults(func=cmd_version)
     return parser

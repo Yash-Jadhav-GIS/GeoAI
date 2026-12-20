@@ -7,7 +7,7 @@ import sqlite3
 
 import geopandas as gpd
 import pytest
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from geoagent.services import spatial_cache, spatial_store, spatial_validate
 from geoagent.services.spatial_context import (
@@ -216,6 +216,92 @@ def test_pipeline_end_to_end_and_cache_hit(con, db_path):
     assert second["cache_hit"] is True
     assert calls == []
     assert second["geojson"] == first["geojson"]
+
+
+def test_pipeline_returns_expected_geojson_for_all_geometry_types(con, db_path):
+    spatial_store.ingest_gdf(
+        con,
+        gpd.GeoDataFrame(
+            {"name": ["Main Road", "Local Road"], "speed_limit": [80, 30]},
+            geometry=[
+                LineString([(4, 4), (5, 5)]),
+                LineString([(6, 6), (7, 7)]),
+            ],
+            crs="EPSG:4326",
+        ),
+        "roads",
+        SESSION,
+    )
+    spatial_store.ingest_gdf(
+        con,
+        gpd.GeoDataFrame(
+            {"name": ["North", "South"], "population": [5000, 700]},
+            geometry=[
+                Polygon([(10, 10), (11, 10), (11, 11), (10, 11)]),
+                Polygon([(12, 12), (13, 12), (13, 13), (12, 13)]),
+            ],
+            crs="EPSG:4326",
+        ),
+        "districts",
+        SESSION,
+    )
+    cases = [
+        (
+            "clinics",
+            {
+                "target_layer": "clinics",
+                "target_filters": [
+                    {"field": "beds", "op": "GT", "value": 35}
+                ],
+                "limit": 10,
+            },
+            "Point",
+            "beds",
+            40,
+        ),
+        (
+            "roads",
+            {
+                "target_layer": "roads",
+                "target_filters": [
+                    {"field": "speed_limit", "op": "GT", "value": 50}
+                ],
+                "limit": 10,
+            },
+            "LineString",
+            "name",
+            "Main Road",
+        ),
+        (
+            "districts",
+            {
+                "target_layer": "districts",
+                "target_filters": [
+                    {"field": "population", "op": "GT", "value": 1000}
+                ],
+                "limit": 10,
+            },
+            "Polygon",
+            "name",
+            "North",
+        ),
+    ]
+
+    for query, plan, geometry_type, property_name, expected_value in cases:
+        result = run_spatial_query(
+            query,
+            SESSION,
+            translator=lambda *_args, current_plan=plan: json.dumps(current_plan),
+            db_path=db_path,
+            use_cache=False,
+        )
+
+        assert result["status"] == "answered", result
+        assert result["feature_count"] == 1
+        feature = result["geojson"]["features"][0]
+        assert feature["geometry"]["type"] == geometry_type
+        assert feature["properties"][property_name] == expected_value
+        assert result["answer_summary"] == f"Found 1 matching features in {query}."
 
 
 def test_repair_loop_is_bounded_and_logged(con, db_path):

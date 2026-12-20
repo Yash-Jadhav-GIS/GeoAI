@@ -141,3 +141,38 @@ UI_PORT = int(os.getenv("GEOAGENT_UI_PORT", "8501"))
 
 # Environment
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
+
+# Deployment posture (Phase 0 — see docs/DUAL_UI_MIGRATION_PLAN.md)
+DEPLOYMENT_MODE = os.getenv("GEOAGENT_DEPLOYMENT_MODE", "local").strip().lower()
+LOCAL_PRINCIPAL = "local"
+API_VERSION = "0.1.0"  # keep in sync with pyproject.toml
+REQUEST_ID_MAX_LEN = 64
+QUERY_TIMEOUT_S = float(os.getenv("GEOAGENT_QUERY_TIMEOUT_S", "120"))
+
+# Upload / layer limits (Phase 1). Hard caps reject; thresholds only warn.
+MAX_UPLOAD_BYTES = int(os.getenv("GEOAGENT_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
+MAX_UPLOAD_FEATURES = int(os.getenv("GEOAGENT_MAX_UPLOAD_FEATURES", "200000"))
+LARGE_LAYER_THRESHOLD = int(os.getenv("GEOAGENT_LARGE_LAYER_THRESHOLD", "50000"))
+STAGED_UPLOAD_TTL_S = int(os.getenv("GEOAGENT_STAGED_UPLOAD_TTL_S", "900"))
+MAX_STAGED_PER_PRINCIPAL = int(os.getenv("GEOAGENT_MAX_STAGED_PER_PRINCIPAL", "10"))
+
+
+def query_timeout_s() -> float:
+    """Read at call time so tests and operators can override without reload."""
+    return float(os.getenv("GEOAGENT_QUERY_TIMEOUT_S", str(QUERY_TIMEOUT_S)))
+
+
+def validate_deployment_mode(mode: str | None = None) -> None:
+    """Fail fast for deployment profiles that are not safe yet.
+
+    `hosted` is deliberately blocked until authentication and principal
+    ownership exist. This keeps an insecure public deployment impossible.
+    """
+    selected = (mode or os.getenv("GEOAGENT_DEPLOYMENT_MODE", "local")).strip().lower()
+    if selected not in ("local", "hosted"):
+        raise RuntimeError(f"Unknown GEOAGENT_DEPLOYMENT_MODE: {selected!r}")
+    if selected == "hosted":
+        raise RuntimeError(
+            "hosted deployment is blocked until authentication and principal "
+            "ownership are implemented (see docs/DUAL_UI_MIGRATION_PLAN.md)."
+        )

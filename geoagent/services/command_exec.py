@@ -708,7 +708,10 @@ async def _cmd_route(cmd: Command, session_id: str) -> CommandResult:
 def _artifact_path(session_id: str, stem: str, ext: str) -> Path:
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     safe_session = re.sub(r"[^A-Za-z0-9_-]", "", (session_id or "default"))[:16]
-    return EXPORT_DIR / f"{safe_session}_{int(time.time())}_{stem}.{ext}"
+    path = EXPORT_DIR / f"{safe_session}_{int(time.time())}_{stem}.{ext}"
+    # Record ownership at creation time; the download endpoint checks it.
+    history.register_artifact(path.name, session_id or "default")
+    return path
 
 
 def _rows_to_geojson(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

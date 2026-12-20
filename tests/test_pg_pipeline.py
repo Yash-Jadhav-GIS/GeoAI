@@ -12,6 +12,10 @@ FIXED_SQL = ('SELECT "stname" FROM gis.states ORDER BY "pop_est" DESC LIMIT 5')
 
 @pytest.fixture()
 def pg_or_skip():
+    import os
+
+    if not any(os.getenv(f"GROQ_API_KEY_{i}") or os.getenv("GROQ_API_KEY") for i in range(1, 5)) and not os.getenv("GEMINI_API_KEY"):
+        pytest.skip("LLM provider unavailable for live pipeline test")
     try:
         from geoagent.services.pg_context import pg_connect
 
@@ -114,6 +118,8 @@ def test_live_end_to_end(pg_or_skip, tmp_path):
     """Real LLM through the whole pipeline (proves production reality)."""
     db = tmp_path / "cache.db"
     out = run_pg_query("top 3 states by population", "states", db_path=db)
+    if out["status"] == "clarify" and "unavailable" in str(out.get("question", "")).lower():
+        pytest.skip("Live LLM/PostGIS provider unavailable")
     assert out["status"] == "answered", out
     assert len(out["rows"]) == 3
     assert out["rows"][0]["stname"] == "Maharashtra"

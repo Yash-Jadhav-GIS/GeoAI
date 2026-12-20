@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "note": "Characterization baseline for the canonical /query response under deterministic service fakes (see tests/test_golden_parity.py). Values describe orchestration/shape, not live LLM output. Deferred cases need Phase 1 layer endpoints.",
+  "cases": [
+    {
+      "id": "place_query",
+      "query": "find schools near Boston",
+      "expect": {
+        "summary": "Two schools found.",
+        "table_rows": 1,
+        "errors": []
+      }
+    },
+    {
+      "id": "slash_help",
+      "query": "/help",
+      "expect": {
+        "summary_prefix": "**Slash commands**",
+        "errors": []
+      }
+    }
+  ],
+  "deferred": ["instant_query", "filter_query", "upload_layer_query", "sql_query"]
+}

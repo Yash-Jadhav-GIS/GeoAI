@@ -32,16 +32,18 @@ WORKDIR /app
 
 # Create non-root user for security
 RUN useradd --create-home appuser
-USER appuser
 
-# Copy installed dependencies from builder
-COPY --from=builder /app /app
+# Copy the Python installation from the builder. `pip install` places console
+# scripts such as uvicorn and streamlit in /usr/local/bin, not /app.
+COPY --from=builder /usr/local /usr/local
 
 # Copy application code
 COPY --chown=appuser:appuser . .
 
+USER appuser
+
 # Expose the FastAPI port
-EXPOSE 8000
+EXPOSE 8001
 
 # Environment variables (set via --env or docker run -e; never bake into the image)
 #   - GROQ_API_KEY_1..4: Groq keys, tried in order (rotation on 429/failure)
@@ -52,4 +54,4 @@ EXPOSE 8000
 #   - LOG_LEVEL: INFO, DEBUG, WARNING
 
 # Run the application
-CMD ["uvicorn", "geoagent.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "geoagent.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]

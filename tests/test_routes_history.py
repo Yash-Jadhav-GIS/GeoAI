@@ -4,6 +4,7 @@ import asyncio
 import types
 
 import pytest
+from fastapi.testclient import TestClient
 
 from geoagent.api import routes
 from geoagent.core.state import StructuredIntent
@@ -53,12 +54,20 @@ def _install_fakes(monkeypatch):
     async def fake_summary(analysis_result, table_data, geodata):
         return "Two schools found.", "groq-1"
 
+    import geoagent.graph as graph_mod
+
+    # graph.py binds these names at import time, so patch both the defining
+    # modules and the graph module regardless of import order.
     monkeypatch.setattr(interp_mod, "interpret_query", fake_interpret)
     monkeypatch.setattr(geo_mod, "GeocodingService", FakeGeo)
     monkeypatch.setattr(over_mod, "OverpassService", FakeOverpass)
     monkeypatch.setattr(analyst_mod, "spatial_analyst", fake_analyst)
     monkeypatch.setattr(viz_mod, "visualize_results", fake_viz)
     monkeypatch.setattr(llm_mod, "generate_summary_with_provider", fake_summary)
+    monkeypatch.setattr(graph_mod, "interpret_query", fake_interpret)
+    monkeypatch.setattr(graph_mod, "spatial_analyst", fake_analyst)
+    monkeypatch.setattr(graph_mod, "visualize_results", fake_viz)
+    monkeypatch.setattr(graph_mod, "check_rate_limit", lambda *_a, **_k: True)
 
 
 def test_query_records_result_with_provider(monkeypatch, isolated_db):
@@ -90,3 +99,31 @@ def test_query_error_path_still_records(monkeypatch, isolated_db):
     rows = history.recent_queries("sess-9")
     assert len(rows) == 1
     assert rows[0]["errors_json"] != []
+
+
+def test_history_route_uses_context_and_eval_row_id(isolated_db, monkeypatch):
+    from geoagent.main import app
+
+    row_id = history.record_query(
+        session_id="sess-route",
+        raw_query="/help",
+        source="command",
+        summary="Help",
+        eval={"relevance_score": 0.9},
+        result={"summary": "Help"},
+    )
+    client = TestClient(app)
+    headers = {"X-Session-Id": "sess-route", "X-UI": "react"}
+
+    detail = client.get(
+        f"/geoagent/v1/history/{row_id}/eval",
+        headers=headers,
+    )
+    assert detail.status_code == 200
+    assert detail.json()["row"]["id"] == row_id
+
+    listing = client.get("/geoagent/v1/history?session_id=attacker", headers=headers)
+    assert listing.status_code == 200
+    actions = listing.json()["actions"]
+    assert actions
+    assert {"view_eval", "view_history"} <= {action["action"] for action in actions}

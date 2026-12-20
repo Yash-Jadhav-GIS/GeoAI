@@ -7,14 +7,62 @@ from typing import Dict, Any, List, Optional, Tuple
 import folium
 
 
-def build_base_map(lat: float, lon: float, zoom_start: int = 10) -> "folium.Map":
-    """Create a base Folium map. Single place that constructs folium.Map."""
-    return folium.Map(
+BASEMAP_TILES = {
+    "OpenStreetMap": "OpenStreetMap",
+    # Kept for v1 request compatibility. They are not offered in the new
+    # selector because current Folium warns that Carto may require an API key.
+    "CartoDB.Positron": "CartoDB.Positron",
+    "CartoDB.DarkMatter": "CartoDB.DarkMatter",
+    "Esri.WorldStreetMap": "Esri.WorldStreetMap",
+    "Esri.WorldImagery": "Esri.WorldImagery",
+    "Esri.WorldTopoMap": "Esri.WorldTopoMap",
+    "OpenTopoMap": "OpenTopoMap",
+}
+
+# These provider aliases are maintained by Folium and render as Leaflet tile
+# layers.  Keeping the catalogue here gives Streamlit and API-generated maps
+# the same choices without adding a browser-only dependency.
+BASEMAP_LABELS = {
+    "OpenStreetMap": "OpenStreetMap",
+    "Esri.WorldStreetMap": "Esri Streets",
+    "Esri.WorldImagery": "Esri Satellite",
+    "Esri.WorldTopoMap": "Esri Topographic",
+    "OpenTopoMap": "OpenTopoMap",
+}
+
+def build_base_map(lat: float, lon: float, zoom_start: int = 10, tiles: str = "OpenStreetMap") -> "folium.Map":
+    """Create a map with switchable Leaflet basemaps.
+
+    The requested provider is visible initially; all providers are available
+    through Leaflet's standard layer-control button in the upper-right corner.
+    """
+    tiles_key = tiles if tiles in BASEMAP_TILES else "OpenStreetMap"
+    folium_map = folium.Map(
         location=[lat, lon],
         zoom_start=zoom_start,
-        tiles="OpenStreetMap",
+        tiles=None,
         control_scale=True,
     )
+    for provider, label in BASEMAP_LABELS.items():
+        folium.TileLayer(
+            tiles=BASEMAP_TILES[provider],
+            name=label,
+            overlay=False,
+            control=True,
+            show=provider == tiles_key,
+        ).add_to(folium_map)
+    # Existing v1 clients may still request a Carto provider. Preserve that
+    # behavior without promoting it in the credential-free layer selector.
+    if tiles_key not in BASEMAP_LABELS:
+        folium.TileLayer(
+            tiles=BASEMAP_TILES[tiles_key],
+            name=tiles_key,
+            overlay=False,
+            control=True,
+            show=True,
+        ).add_to(folium_map)
+    folium.LayerControl(collapsed=True).add_to(folium_map)
+    return folium_map
 
 
 def add_geojson_layer(
@@ -133,7 +181,6 @@ def add_geojson_layer(
                     popup=popup or layer_name,
                 ).add_to(folium_map)
 
-    folium.LayerControl().add_to(folium_map)
     return folium_map
 
 

@@ -25,25 +25,21 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 import streamlit as st
 
-try:
-    import folium
-    from streamlit_folium import st_folium
-except ImportError as exc:
-    st.error(
-        "Missing map dependency: `folium` / `streamlit-folium` is not installed "
-        f"for the Python running this app (`{sys.executable}`).\n\n"
-        "Fix: activate the project environment and install requirements, e.g.\n\n"
-        "```\n"
-        ".venv\\Scripts\\activate\n"
-        "pip install -r requirements.txt\n"
-        "```\n\n"
-        f"Original error: {exc}"
-    )
-    st.stop()
-
 from typing import Any, Dict, List, Optional
 
 from geoagent.core import config
+from geoagent.ui.api_client import (
+    ApiError,
+    cancel_upload_via_api,
+    commit_upload_via_api,
+    layer_query_via_api,
+    layer_geojson_via_api,
+    mode,
+    prepare_upload_via_api,
+    query_via_api,
+    remove_layer_via_api,
+    shadow_compare,
+)
 
 # Page config
 st.set_page_config(
@@ -100,9 +96,15 @@ if "upload" not in st.session_state:
     st.session_state.upload = None
 if "last_result" not in st.session_state:
     st.session_state.last_result = None
+if "show_layer_metadata" not in st.session_state:
+    # Controls the Metadata panel in the map header (upload flow only).
+    st.session_state.show_layer_metadata = False
+if "staged_upload" not in st.session_state:
+    st.session_state.staged_upload = None
 if "session_id" not in st.session_state:
     # Stable id per browser session: keys this session's stored history.
-    st.session_state.session_id = str(_uuid.uuid4())
+    _query_sid = st.query_params.get("sid") if hasattr(st, "query_params") else None
+    st.session_state.session_id = str(_query_sid or _uuid.uuid4())
 
 
 def _settings_sidebar() -> None:
@@ -211,40 +213,92 @@ with st.container():
         # Re-parse only when the file changes (name + size as cheap fingerprint).
         fingerprint = (uploaded.name, uploaded.size)
         if st.session_state.get("upload_fingerprint") != fingerprint:
-            from geoagent.services.file_ingest import (
-                FileIngestError,
-                gdf_to_geojson_dict,
-                parse_upload,
-            )
-
-            try:
-                gdf, summary = parse_upload(uploaded.name, uploaded.getvalue())
-                st.session_state.upload = {
-                    "filename": uploaded.name,
-                    "summary": summary,
-                    "geojson": gdf_to_geojson_dict(gdf),
-                    # Records power the generic attribute table (all columns).
-                    "records": gdf.drop(columns="geometry").to_dict(orient="records"),
-                    # Cached frame avoids rebuilding from GeoJSON on every query.
-                    "gdf": gdf,
-                }
-                st.session_state.upload_fingerprint = fingerprint
-                st.session_state.translate_cache = {}
-                # New data invalidates any staged/applied map state.
-                st.session_state.pending_map = None
-                st.session_state.applied_map = None
-                _bump_map()  # new schema -> drop cached translations
-                st.success(
-                    f"Loaded **{uploaded.name}**: "
-                    f"{summary['feature_count']} features, "
-                    f"{', '.join(f'{n} {t}' for t, n in summary['geometry_types'].items())}."
+            if mode() == "api":
+                try:
+                    review = prepare_upload_via_api(
+                        uploaded.name,
+                        uploaded.getvalue(),
+                        st.session_state.session_id,
+                    )
+                    st.session_state.staged_upload = {**review, "filename": uploaded.name}
+                    st.session_state.upload_fingerprint = fingerprint
+                    st.session_state.upload = None
+                except ApiError as exc:
+                    st.session_state.staged_upload = None
+                    st.error(f"{exc.code}: {exc}")
+                except Exception as exc:
+                    st.session_state.staged_upload = None
+                    st.error(f"Could not prepare upload: {exc}")
+            else:
+                from geoagent.services.file_ingest import (
+                    FileIngestError,
+                    gdf_to_geojson_dict,
+                    parse_upload,
                 )
-            except FileIngestError as exc:
-                st.session_state.upload = None
-                st.error(str(exc))
-            except Exception as exc:  # fail clearly, never a raw traceback dump
-                st.session_state.upload = None
-                st.error(f"Could not read '{uploaded.name}': {exc}")
+
+                try:
+                    gdf, summary = parse_upload(uploaded.name, uploaded.getvalue())
+                    st.session_state.upload = {
+                        "filename": uploaded.name,
+                        "size": uploaded.size,
+                        "summary": summary,
+                        "geojson": gdf_to_geojson_dict(gdf),
+                        "records": gdf.drop(columns="geometry").to_dict(orient="records"),
+                        "gdf": gdf,
+                    }
+                    st.session_state.upload_fingerprint = fingerprint
+                    st.session_state.translate_cache = {}
+                    st.session_state.pending_map = None
+                    st.session_state.applied_map = None
+                    st.session_state.show_layer_metadata = False
+                    _bump_map()
+                    st.success(
+                        f"Loaded **{uploaded.name}**: "
+                        f"{summary['feature_count']} features, "
+                        f"{', '.join(f'{n} {t}' for n, t in summary['geometry_types'].items())}."
+                    )
+                except FileIngestError as exc:
+                    st.session_state.upload = None
+                    st.error(str(exc))
+                except Exception as exc:
+                    st.session_state.upload = None
+                    st.error(f"Could not read '{uploaded.name}': {exc}")
+
+    staged = st.session_state.staged_upload
+    if staged:
+        st.info(f"Review upload: {staged['filename']} ({staged['feature_count']} features)")
+        if staged.get("warnings"):
+            st.warning("\n".join(staged["warnings"]))
+        ca, cb = st.columns(2)
+        if ca.button("Confirm upload", key="confirm_api_upload"):
+            try:
+                committed = commit_upload_via_api(
+                    staged["upload_id"],
+                    st.session_state.session_id,
+                )
+                geojson_response = layer_geojson_via_api(
+                    committed["layer_id"],
+                    st.session_state.session_id,
+                )
+                st.session_state.upload = {
+                    "filename": staged["filename"],
+                    "layer_id": committed["layer_id"],
+                    "summary": committed["summary"],
+                    "geojson": geojson_response.get("geojson"),
+                    "records": [],
+                }
+                st.session_state.staged_upload = None
+                st.success("Upload committed.")
+                st.rerun()
+            except ApiError as exc:
+                st.error(f"{exc.code}: {exc}")
+        if cb.button("Cancel upload", key="cancel_api_upload"):
+            try:
+                cancel_upload_via_api(staged["upload_id"], st.session_state.session_id)
+            except ApiError as exc:
+                st.error(f"{exc.code}: {exc}")
+            st.session_state.staged_upload = None
+            st.session_state.upload_fingerprint = None
 
     upload = st.session_state.upload
     if upload:
@@ -252,18 +306,24 @@ with st.container():
         geom_bits = ", ".join(f"{n} {t}" for t, n in summary["geometry_types"].items())
         st.markdown(
             "<div class='layer-info'>"
-            f"📁 <b>{summary['filename']}</b> — {summary['feature_count']} features "
-            f"({geom_bits})<br>"
-            f"Attributes: {', '.join(summary['columns']) or '(geometry only)'}"
+            f"📁 <b>{upload.get('filename', 'Uploaded layer')}</b> — {summary['feature_count']} features "
+            f"({geom_bits})"
             "</div>",
             unsafe_allow_html=True,
         )
         if st.button("✖ Remove uploaded layer"):
+            if mode() == "api" and upload.get("layer_id"):
+                try:
+                    remove_layer_via_api(upload["layer_id"], st.session_state.session_id)
+                except ApiError as exc:
+                    st.error(f"{exc.code}: {exc}")
+                    st.stop()
             st.session_state.upload = None
             st.session_state.pop("upload_fingerprint", None)
             st.session_state.pop("translate_cache", None)
             st.session_state.pending_map = None
             st.session_state.applied_map = None
+            st.session_state.show_layer_metadata = False
             _bump_map()
             st.rerun()
 
@@ -282,6 +342,29 @@ def _render_map(
     Heavy layers are simplified for DISPLAY only (query data untouched).
     Never raises — a map failure shows an error, never kills tables/chat.
     """
+    # An empty landing page should not pay for Folium + Leaflet.  They are
+    # imported only once a user has data to display, keeping first paint fast.
+    has_map_data = bool(
+        overlay_geojson
+        or highlight_geojson
+        or point_features
+        or center
+        or bounds
+    )
+    if not has_map_data:
+        st.info("Upload a layer or ask a place query to load the interactive map.")
+        return None
+
+    try:
+        import folium
+        from streamlit_folium import st_folium
+    except ImportError as exc:
+        st.error(
+            "Interactive maps require `folium` and `streamlit-folium`. "
+            f"Install the project requirements. ({exc})"
+        )
+        return None
+
     from geoagent.agents.visualizer import add_geojson_layer, build_base_map
     from geoagent.services.geojson_viz import simplify_geojson_for_map
 
@@ -373,6 +456,107 @@ def _render_layer_stats(upload) -> None:
         st.caption("Detailed stats unavailable.")
 
 
+def _render_layer_metadata(upload) -> None:
+    """Show the uploaded layer's metadata (Metadata button in the map header).
+
+    Uses only data already held in session state — no re-parsing, no network —
+    and never raises, so the panel can't break the map or the query flow.
+    """
+    import pandas as pd
+
+    def _size_text(num_bytes) -> str:
+        try:
+            n = float(num_bytes)
+        except (TypeError, ValueError):
+            return "—"
+        for unit in ("B", "KB", "MB", "GB"):
+            if n < 1024 or unit == "GB":
+                return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            n /= 1024
+        return "—"
+
+    summary = upload["summary"]
+    filename = str(summary.get("filename") or upload.get("filename") or "—")
+    ext = Path(filename).suffix.lower().lstrip(".") or "—"
+
+    st.markdown("#### 📋 Layer metadata")
+
+    st.markdown("**File**")
+    st.markdown(
+        f"- **Name:** `{filename}`\n"
+        f"- **Format:** {ext.upper()}\n"
+        f"- **Size:** {_size_text(upload.get('size'))}"
+    )
+
+    st.markdown("**Dataset**")
+    geom_types = summary.get("geometry_types") or {}
+    geom_bits = ", ".join(f"{n} {t}" for t, n in geom_types.items()) or "—"
+    try:
+        count_text = f"{int(summary.get('feature_count', 0)):,}"
+    except (TypeError, ValueError):
+        count_text = str(summary.get("feature_count", "—"))
+    st.markdown(
+        f"- **Features:** {count_text}\n"
+        f"- **Geometry types:** {geom_bits}\n"
+        f"- **CRS:** {summary.get('crs') or '—'}"
+    )
+
+    st.markdown("**Extent**")
+    try:
+        minx, miny, maxx, maxy = (float(v) for v in (summary.get("bounds") or []))
+        center = summary.get("center") or []
+        center_txt = (
+            f"{float(center[0]):.5f}, {float(center[1]):.5f}"
+            if len(center) == 2 else "—"
+        )
+        st.markdown(
+            f"- **Bounding box (W, S, E, N):** {minx:.5f}, {miny:.5f}, {maxx:.5f}, {maxy:.5f}\n"
+            f"- **Center (lat, lon):** {center_txt}\n"
+            f"- **Span:** {maxx - minx:.3f}° lon × {maxy - miny:.3f}° lat"
+        )
+    except (TypeError, ValueError):
+        st.caption("Extent unavailable.")
+
+    st.markdown("**Attribute schema**")
+    columns = summary.get("columns") or []
+    if not columns:
+        st.caption("Geometry only — no attribute columns.")
+    else:
+        try:
+            df = pd.DataFrame(upload.get("records") or [])
+            rows = []
+            for col in columns:
+                series = df[col] if col in df.columns else None
+                sample = ""
+                if series is not None:
+                    sample = ", ".join(
+                        str(v) for v in series.dropna().astype(str).unique()[:3]
+                    )
+                rows.append({
+                    "column": col,
+                    "type": str(series.dtype) if series is not None else "—",
+                    "non-null": int(series.notna().sum()) if series is not None else 0,
+                    "unique": int(series.nunique(dropna=True)) if series is not None else 0,
+                    "sample": sample,
+                })
+            st.dataframe(pd.DataFrame(rows), hide_index=True)
+        except Exception:
+            st.caption("Attribute schema unavailable — columns: " + ", ".join(map(str, columns)))
+
+    gdf = upload.get("gdf")
+    if gdf is not None:
+        try:
+            invalid = int((~gdf.geometry.is_valid).sum())
+            empty = int(gdf.geometry.is_empty.sum())
+            st.caption(f"Geometry check: {invalid} invalid · {empty} empty")
+        except Exception:
+            pass
+
+    with st.expander("Raw metadata (JSON)", expanded=False):
+        st.json(summary)
+
+
+@shadow_compare
 def _handle_query(user_input: str) -> None:
     """Run one query: uploaded-layer search first, else the LangGraph pipeline."""
     import asyncio
@@ -387,6 +571,59 @@ def _handle_query(user_input: str) -> None:
 
     st.session_state.messages.append({"role": "user", "content": user_input})
     upload = st.session_state.upload
+
+    if mode() == "api":
+        try:
+            if upload and upload.get("layer_id"):
+                result = layer_query_via_api(
+                    upload["layer_id"],
+                    user_input,
+                    sid,
+                )
+                source = "upload"
+            else:
+                result = query_via_api(user_input, sid)
+                source = "place"
+            answer = result.get("answer") or result.get("summary") or "Analysis complete."
+            table = result.get("records") or result.get("table") or []
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": answer,
+                "status": "error" if result.get("error_code") or result.get("errors") else "rendering",
+            })
+            st.session_state.last_result = {
+                "source": source,
+                "geojson": None,
+                "matches_geojson": result.get("matches_geojson"),
+                "records": table,
+                "table": table,
+                "summary": answer,
+                "bounds": result.get("bounds") or [],
+                "interpretation": result.get("interpretation"),
+                "map_note": result.get("map_note"),
+                "request_id": result.get("request_id"),
+                "errors": result.get("errors") or [],
+                "map_html": result.get("map_html"),
+            }
+            if result.get("request_id"):
+                st.caption(f"Request ID: `{result['request_id']}`")
+            return
+        except ApiError as exc:
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": f"{exc.code}: {exc}",
+                "status": "error",
+            })
+            st.error(f"{exc.code}: {exc}")
+            return
+        except Exception as exc:
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": f"API request failed: {exc}",
+                "status": "error",
+            })
+            st.error(f"API request failed: {exc}")
+            return
 
     # Slash commands intercept BEFORE any NL parsing: intent is unambiguous.
     from geoagent.services.commands import is_command, parse_command
@@ -802,13 +1039,22 @@ _render_map_kwargs = dict(
 
 # --- 2. MAP ON TOP (full width) ---
 if _upload:
-    _head_map, _head_btn = st.columns([6, 1])
+    _head_map, _stats_btn, _meta_btn = st.columns([5, 1, 1])
     with _head_map:
         st.markdown("### Map")
-    with _head_btn:
+    with _stats_btn:
         _stats_open = st.session_state.get("show_layer_stats", False)
         if st.button("📊 Get Stats" if not _stats_open else "◀ Hide Stats", key="toggle_stats"):
             st.session_state.show_layer_stats = not _stats_open
+            st.rerun()
+    with _meta_btn:
+        _meta_open = st.session_state.get("show_layer_metadata", False)
+        if st.button(
+            "Metadata" if not _meta_open else "◀ Hide Metadata",
+            icon=":material/description:",
+            key="toggle_metadata",
+        ):
+            st.session_state.show_layer_metadata = not _meta_open
             st.rerun()
 else:
     st.markdown("### Map")
@@ -816,6 +1062,9 @@ _render_map(**_render_map_kwargs)
 if _upload and st.session_state.get("show_layer_stats", False):
     with st.expander("📊 Layer stats (overview)", expanded=True):
         _render_layer_stats(_upload)
+if _upload and st.session_state.get("show_layer_metadata", False):
+    with st.expander("📋 Layer metadata", expanded=True):
+        _render_layer_metadata(_upload)
 
 
 # --- 3. CHAT BAR JUST BELOW THE MAP ---
@@ -980,24 +1229,6 @@ if _upload:
                 mime="application/geo+json",
                 key="dl_matches",
             )
-
-with st.expander("📊 Query results table", expanded=False):
-    last = st.session_state.last_result
-    if last and last.get("source") == "command" and last.get("cmd_table"):
-        import pandas as pd
-
-        st.dataframe(pd.DataFrame(last["cmd_table"]), use_container_width=True)
-    elif last and last.get("source") in ("query", "command"):
-        raw = last.get("raw") or {}
-        feats = (raw.get("geodata") or {}).get("features", []) or []
-        if feats:
-            import pandas as pd
-
-            st.dataframe(pd.DataFrame(feats), use_container_width=True)
-        else:
-            st.markdown("No query results yet — ask something above.")
-    else:
-        st.markdown("No query results yet — ask something above.")
 
 with st.expander("🎯 Query understanding (LLM eval)", expanded=False):
     last = st.session_state.last_result

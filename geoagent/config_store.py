@@ -25,7 +25,7 @@ DEFAULTS: Dict[str, Any] = {
     "gemini_model": "gemini-2.5-flash",
     "api_port": 8001,
     "ui_port": 8501,
-    "allowed_origins": "http://localhost:8501",
+    "allowed_origins": "http://localhost:8501,http://localhost:5173",
     "highlight_color": "#D32F2F",
 }
 

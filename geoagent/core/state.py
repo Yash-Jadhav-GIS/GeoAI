@@ -11,6 +11,10 @@ class GraphState(BaseModel):
 
     raw_query: str = Field(description="The original user query text")
     session_id: str = Field(default="default", description="Session identifier")
+    tiles: str = Field(
+        default="OpenStreetMap",
+        description="Basemap tileset: OpenStreetMap, CartoDB.Positron, CartoDB.DarkMatter, Esri.WorldImagery, OpenTopoMap",
+    )
     structured_intent: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Parsed intent: location, feature_types, radius, filters, sort"
@@ -57,7 +61,7 @@ class GraphState(BaseModel):
     )
 
 
-def initial_graph_state(raw_query: str, session_id: str = "default") -> Dict[str, Any]:
+def initial_graph_state(raw_query: str, session_id: str = "default", tiles: str = "OpenStreetMap") -> Dict[str, Any]:
     """Build the initial LangGraph state for a user query.
 
     Shared by the API, the Streamlit UI and tests so every entry point
@@ -75,6 +79,7 @@ def initial_graph_state(raw_query: str, session_id: str = "default") -> Dict[str
         "errors": [],
         "provider_used": "",
         "clarification_needed": False,
+        "tiles": tiles,
     }
 
 
